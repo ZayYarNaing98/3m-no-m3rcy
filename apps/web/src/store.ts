@@ -67,7 +67,7 @@ const seatKey = (code: string) => `nomercy:seat:${code}`;
 export const NAME_KEY = 'nomercy:name';
 const AUTO_JOIN_KEY = 'nomercy:autojoin';
 
-/** Marks a room to join without asking for a name again (Quick play, open rooms list). */
+/** Marks a room to join without asking for a name again. */
 export function setAutoJoin(code: string): void {
   try {
     sessionStorage.setItem(AUTO_JOIN_KEY, code);
@@ -126,6 +126,23 @@ function closeSocket() {
   settlePending();
 }
 
+// A failed WebSocket handshake doesn't expose its HTTP status to the browser.
+// Only a definitive lookup should turn a network interruption into a closed room.
+export async function roomExists(code: string): Promise<boolean | null> {
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(code)}`, {
+      signal: AbortSignal.timeout(5000),
+      cache: 'no-store',
+    });
+    if (res.status === 400) return false;
+    if (!res.ok) return null;
+    const { exists } = (await res.json()) as { exists?: boolean };
+    return typeof exists === 'boolean' ? exists : null;
+  } catch {
+    return null;
+  }
+}
+
 export const useGame = create<State>((set, get) => ({
   code: null,
   conn: 'idle',
@@ -150,15 +167,18 @@ export const useGame = create<State>((set, get) => ({
     clearTimeout(retryTimer);
     if (socket && get().code === code && get().conn !== 'closed') return;
     closeSocket();
+    if (get().code !== code) retry = 0;
     intentionalClose = false;
     set({ code, conn: 'connecting', ready: false, closedReason: null, ...(get().code !== code ? freshRoom() : {}) });
 
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/api/rooms/${code}/ws`);
     socket = ws;
+    let opened = false;
 
     ws.onopen = async () => {
       if (socket !== ws) return;
+      opened = true;
       retry = 0;
       set({ conn: 'open' });
       const seat = loadSeat(code);
@@ -183,8 +203,18 @@ export const useGame = create<State>((set, get) => ({
       if (socket === ws) handleMessage(JSON.parse(e.data as string) as ServerMessage);
     };
 
-    ws.onclose = (e) => {
+    ws.onclose = async (e) => {
       if (socket !== ws) return;
+      if (!opened && !intentionalClose) {
+        const exists = await roomExists(code);
+        if (socket !== ws) return;
+        if (exists === false) {
+          socket = null;
+          saveSeat(code, null);
+          set({ conn: 'closed', playerId: null, closedReason: 'This room has expired or the invite link is invalid.' });
+          return;
+        }
+      }
       socket = null;
       settlePending();
       if (e.code === 4001) {
@@ -341,20 +371,24 @@ function holdForClimax(events: GameEvent[]) {
   holdUntil = Math.max(holdUntil, Date.now() + climax + extra);
 }
 
-function freshRoom() {
+const logTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function freshRound() {
   clearHold();
+  for (const timer of logTimers) clearTimeout(timer);
+  logTimers.clear();
+  return { game: null, stateVersion: 0, deadline: null, log: [], lobbyView: false };
+}
+
+function freshRoom() {
   return {
+    ...freshRound(),
     ready: false,
     playerId: null,
     room: null,
-    game: null,
-    stateVersion: 0,
-    deadline: null,
-    log: [],
     chat: [],
     chatOpen: false,
     chatUnread: 0,
-    lobbyView: false,
   };
 }
 
@@ -373,10 +407,18 @@ function handleMessage(msg: ServerMessage) {
       set({ playerId: msg.playerId });
       break;
     }
-    case 'room:state':
-      if (msg.room.status === 'playing') set({ lobbyView: false });
-      setTable({ room: msg.room });
+    case 'room:state': {
+      const previous = held?.room ?? get().room;
+      // A rematch can skip the lobby, even while the last win is still animating.
+      const newRound = msg.room.status === 'playing' &&
+        (previous?.status !== 'playing' || previous.gamesPlayed !== msg.room.gamesPlayed);
+      if (newRound || (msg.room.status === 'lobby' && previous?.status !== 'lobby')) {
+        set({ ...freshRound(), room: msg.room });
+      } else {
+        setTable({ room: msg.room });
+      }
       break;
+    }
     case 'game:state':
       setTable({ game: msg.game, stateVersion: msg.stateVersion, deadline: msg.deadline });
       break;
@@ -385,7 +427,13 @@ function handleMessage(msg: ServerMessage) {
       const { at } = scheduleEvents(msg.events);
       const climaxes: GameEvent[] = msg.events.filter((e) => e.type === 'eliminated' || e.type === 'won');
       appendLog(msg.events.filter((e) => !climaxes.includes(e)));
-      for (const e of climaxes) setTimeout(() => appendLog([e]), at[msg.events.indexOf(e)] ?? 0);
+      for (const e of climaxes) {
+        const timer = setTimeout(() => {
+          logTimers.delete(timer);
+          appendLog([e]);
+        }, at[msg.events.indexOf(e)] ?? 0);
+        logTimers.add(timer);
+      }
       set({ fx: { seq: get().fx.seq + 1, events: msg.events } });
       holdForClimax(msg.events);
       break;

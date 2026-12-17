@@ -1,4 +1,4 @@
-import type { Color, GameEvent } from './types';
+import type { Color, GameEvent, PlayerStatus } from './types';
 import type { BotLevel } from './bot';
 import type { PlayerView } from './view';
 
@@ -21,6 +21,7 @@ export type ClientMessage = { requestId?: string } & (
   | { type: 'room:setBot'; payload: { playerId: string; level: BotLevel } }
   | { type: 'room:settings'; payload: { turnSeconds?: number; matchMinutes?: number } }
   | { type: 'game:start'; payload: Record<string, never> }
+  | { type: 'game:rematch'; payload: Record<string, never> }
   | { type: 'game:play'; payload: { cardId: string; stateVersion: number } }
   | { type: 'game:draw'; payload: { stateVersion: number } }
   | { type: 'game:chooseColor'; payload: { color: Color } }
@@ -86,6 +87,8 @@ export interface RoomView {
   public: boolean;
   /** When a bot joins a Quick play room nobody else has joined yet (server time in ms), or null. */
   autoBotAt: number | null;
+  /** A new private bot game starts as soon as the first human takes a seat. */
+  soloBot?: BotLevel;
 }
 
 /** A public room waiting for players, as the home screen lists it. */
@@ -100,6 +103,16 @@ export interface OpenRoom {
 
 /** A Quick play room with one person in it gets a bot after this long. */
 export const AUTO_BOT_MS = 60_000;
+
+/** The client preview and the room use the same human-only ballot. */
+export function eligibleVoterIds(
+  players: readonly { id: string; status: PlayerStatus }[],
+  seats: readonly { id: string; bot?: BotLevel | null }[],
+): string[] {
+  return players
+    .filter((p) => p.status === 'active' && seats.some((s) => s.id === p.id && !s.bot))
+    .map((p) => p.id);
+}
 
 /** "finish": score the game now (fewest cards wins). "cancel": no winner, back to the lobby. */
 export type EndOutcome = 'finish' | 'cancel';

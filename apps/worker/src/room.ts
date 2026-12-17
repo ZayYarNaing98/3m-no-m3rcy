@@ -12,6 +12,7 @@ import {
   MAX_BOTS,
   type Reaction,
   type Throwable,
+  eligibleVoterIds,
   endEarly,
   createGame,
   current,
@@ -97,6 +98,7 @@ interface RoomRecord {
   public?: boolean;
   /** Made by Quick play: a lone player gets a bot after a short wait. */
   quick?: boolean;
+  soloBot?: BotLevel;
   autoBotAt?: number | null;
   /** The auto-bot only joins once per room. */
   autoBotDone?: boolean;
@@ -140,7 +142,7 @@ export class Room extends DurableObject<Env> {
   // --- RPC from the entry Worker -------------------------------------------
 
   /** Claims this room code. Returns false if the code is already in use. */
-  async create(code: string, opts: { public?: boolean; quick?: boolean } = {}): Promise<boolean> {
+  async create(code: string, opts: { public?: boolean; quick?: boolean; soloBot?: BotLevel } = {}): Promise<boolean> {
     if (this.room) return false;
     this.room = {
       code,
@@ -154,6 +156,7 @@ export class Room extends DurableObject<Env> {
       emptySince: Date.now(),
       public: !!opts.public,
       quick: !!opts.quick,
+      soloBot: opts.soloBot,
     };
     this.save();
     await this.scheduleAlarm();
@@ -261,6 +264,7 @@ export class Room extends DurableObject<Env> {
         if (me) throw new RoomError('already_joined', 'You already have a seat');
         if (room.status !== 'lobby') throw new RoomError('game_in_progress', 'This game has already started');
         if (this.seated().length >= MAX_PLAYERS) throw new RoomError('room_full', 'This room is full');
+        this.checkName(msg.payload.name);
         const seat: Seat = {
           id: crypto.randomUUID(),
           token: crypto.randomUUID(),
@@ -272,8 +276,12 @@ export class Room extends DurableObject<Env> {
           ready: false,
         };
         room.seats.push(seat);
-        if (!this.seat(room.hostId)) room.hostId = seat.id;
         this.bind(ws, seat);
+        if (room.soloBot) {
+          this.addBot(room.soloBot);
+          delete room.soloBot;
+          this.startGame();
+        }
         break;
       }
 
@@ -304,10 +312,8 @@ export class Room extends DurableObject<Env> {
       case 'room:rename': {
         const seat = this.requireSeat(me);
         if (room.status !== 'lobby') throw new RoomError('game_in_progress', 'You can only change your name in the lobby');
-        const name = msg.payload.name;
-        const taken = this.seated().some((s) => s.id !== seat.id && s.name.toLowerCase() === name.toLowerCase());
-        if (taken) throw new RoomError('name_taken', `Someone here is already called ${name}`);
-        seat.name = name;
+        this.checkName(msg.payload.name, seat.id);
+        seat.name = msg.payload.name;
         break;
       }
 
@@ -467,33 +473,16 @@ export class Room extends DurableObject<Env> {
         break;
       }
 
-      case 'game:start': {
+      case 'game:start':
+      case 'game:rematch': {
         this.requireHost(me);
-        if (room.status !== 'lobby') throw new RoomError('game_in_progress', 'Return to the lobby first');
-        const seated = this.seated();
-        if (seated.length < MIN_PLAYERS) throw new RoomError('not_enough_players', `Need at least ${MIN_PLAYERS} players`);
-        if (seated.some((s) => s.id !== room.hostId && !s.ready)) {
-          throw new RoomError('not_ready', 'Everyone needs to be ready first');
+        if (msg.type === 'game:rematch' && room.status !== 'finished') {
+          throw new RoomError('no_rematch', 'A rematch is only available on the results screen');
         }
-        const seed = crypto.getRandomValues(new Uint32Array(1))[0] as number;
-        room.game = createGame(
-          seated.map((s) => ({ id: s.id, name: s.name })),
-          seed,
-        );
-        for (const s of seated) {
-          s.afkStrikes = 0;
-          // Everyone readies up again before the next game; bots are always ready.
-          s.ready = !!s.bot;
+        if (msg.type === 'game:start' && room.status !== 'lobby') {
+          throw new RoomError('game_in_progress', 'Return to the lobby first');
         }
-        room.status = 'playing';
-        room.stateVersion++;
-        const minutes = room.settings.matchMinutes ?? 0;
-        room.matchEndsAt = minutes > 0 ? Date.now() + minutes * 60_000 : null;
-        room.endVote = null;
-        this.resetDeadline();
-        this.planBots(true);
-        this.broadcastRoom();
-        this.broadcastGame([]);
+        this.startGame();
         break;
       }
 
@@ -521,12 +510,61 @@ export class Room extends DurableObject<Env> {
     await this.syncListing();
   }
 
+  private checkName(name: string, exceptId?: string): void {
+    if (this.seated().some((s) => s.id !== exceptId && s.name.toLowerCase() === name.toLowerCase())) {
+      throw new RoomError('name_taken', `Someone here is already called ${name}`);
+    }
+  }
+
+  /** Common deal for a lobby start, a private bot game, and a rematch. */
+  private startGame(): void {
+    const room = this.requireRoom();
+    const seated = this.seated();
+    if (seated.length < MIN_PLAYERS) throw new RoomError('not_enough_players', `Need at least ${MIN_PLAYERS} players`);
+    const connected = this.connectedIds();
+    if (seated.some((s) => !s.bot && !connected.has(s.id))) {
+      throw new RoomError('offline_player', 'Wait for offline players or remove them in the lobby');
+    }
+    if (seated.some((s) => s.id !== room.hostId && !s.ready)) {
+      throw new RoomError('not_ready', 'Everyone needs to be ready first');
+    }
+    room.seats = seated;
+    room.botCatch = null;
+    room.autoBotAt = null;
+    this.lastDrawBy = null;
+    delete room.lastVoteEndedAt;
+    const seed = crypto.getRandomValues(new Uint32Array(1))[0] as number;
+    room.game = createGame(
+      seated.map((s) => ({ id: s.id, name: s.name })),
+      seed,
+    );
+    for (const s of seated) {
+      s.afkStrikes = 0;
+      // Everyone readies up again before the next game; bots are always ready.
+      s.ready = !!s.bot;
+    }
+    room.status = 'playing';
+    room.stateVersion++;
+    const minutes = room.settings.matchMinutes ?? 0;
+    room.matchEndsAt = minutes > 0 ? Date.now() + minutes * 60_000 : null;
+    room.endVote = null;
+    this.resetDeadline();
+    this.planBots(true);
+    this.broadcastRoom();
+    this.broadcastGame([]);
+  }
+
   /** Applies an engine action, updates timers and status, and broadcasts. */
   private runAction(playerId: string, action: Action): void {
     const room = this.requireRoom();
     const game = room.game as GameState;
     const { state, events } = applyAction(game, playerId, action);
     this.commit(state, events);
+    // Alarms and bot moves can also eliminate a voter without another vote arriving.
+    if (room.endVote && events.some((e) => e.type === 'eliminated' || e.type === 'forfeited')) {
+      this.settleVote();
+      this.broadcastRoom();
+    }
   }
 
   /** Stores a new game state, updates timers and status, and broadcasts. */
@@ -559,7 +597,7 @@ export class Room extends DurableObject<Env> {
   private voters(): string[] {
     const game = this.requireRoom().game;
     if (!game) return [];
-    return game.players.filter((p) => p.status === 'active' && this.seat(p.id) && !this.seat(p.id)?.bot).map((p) => p.id);
+    return eligibleVoterIds(game.players, this.seated());
   }
 
   /** Passes the vote on a strict majority of players still in, or drops it once that can't happen. */
@@ -619,8 +657,6 @@ export class Room extends DurableObject<Env> {
       seat.left = true;
       const p = room.game.players.find((x) => x.id === seat.id);
       if (p?.status === 'active') this.runAction(seat.id, { type: 'forfeit' });
-      // One fewer voter can decide a running vote.
-      this.settleVote();
     } else {
       room.seats = room.seats.filter((s) => s.id !== seat.id);
     }
@@ -637,10 +673,14 @@ export class Room extends DurableObject<Env> {
     if (!room) return;
     const { playerId } = this.attachment(ws);
     const connected = this.connectedIds(ws);
-    if (playerId && room.hostId === playerId && !connected.has(playerId)) this.transferHost(ws);
+    if (playerId && !connected.has(playerId)) {
+      const seat = this.seat(playerId);
+      if (seat) seat.ready = false;
+      if (room.hostId === playerId) this.transferHost(ws);
+    }
     if (connected.size === 0) room.emptySince = Date.now();
     this.save();
-    await this.scheduleAlarm();
+    await this.scheduleAlarm(ws);
     this.broadcastRoom(ws);
     await this.syncListing(ws);
   }
@@ -666,14 +706,14 @@ export class Room extends DurableObject<Env> {
     room.deadline = Date.now() + (afk ? AFK_TURN_MS : room.settings.turnSeconds * 1000);
   }
 
-  private async scheduleAlarm(): Promise<void> {
+  private async scheduleAlarm(closing?: WebSocket): Promise<void> {
     const room = this.room;
     if (!room) return;
     const times: number[] = [];
     if (room.status === 'playing' && room.deadline !== null) times.push(room.deadline);
     if (room.status === 'playing' && room.matchEndsAt) times.push(room.matchEndsAt);
     if (room.endVote) times.push(room.endVote.expiresAt);
-    if (this.connectedIds().size === 0) {
+    if (this.connectedIds(closing).size === 0) {
       room.emptySince ??= Date.now();
       times.push(room.emptySince + EMPTY_ROOM_TTL_MS);
     } else {
@@ -870,7 +910,11 @@ export class Room extends DurableObject<Env> {
     const room = this.room;
     if (!room) return;
     const seated = this.seated();
-    const here = this.ctx.getWebSockets().some((ws) => ws !== closing);
+    // Retain the Quick play reservation before the first join. A spectator alone
+    // should not put a lobby full of disconnected players back in the directory.
+    const here = seated.length === 0
+      ? this.ctx.getWebSockets().some((ws) => ws !== closing)
+      : this.connectedIds(closing).size > 0;
     const listed = !!room.public && room.status === 'lobby' && seated.length < MAX_PLAYERS && here;
     const entry = listed
       ? {
@@ -920,6 +964,7 @@ export class Room extends DurableObject<Env> {
       gamesPlayed: room.gamesPlayed ?? 0,
       public: !!room.public,
       autoBotAt: room.autoBotAt ?? null,
+      soloBot: room.soloBot,
     };
   }
 
@@ -967,6 +1012,8 @@ export class Room extends DurableObject<Env> {
   private bind(ws: WebSocket, seat: Seat): void {
     const room = this.requireRoom();
     ws.serializeAttachment({ playerId: seat.id } satisfies SocketAttachment);
+    // If everyone went offline, transferHost had nobody to appoint at disconnect time.
+    if (!this.connectedIds().has(room.hostId)) this.transferHost();
     room.emptySince = null;
     this.send(ws, { type: 'welcome', playerId: seat.id, playerToken: seat.token, roomCode: room.code });
     this.send(ws, { type: 'chat:history', messages: room.chat ?? [] });

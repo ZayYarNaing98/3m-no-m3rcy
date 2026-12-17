@@ -27,7 +27,15 @@ npm test          # engine + 1,000-game simulation, client connection tests, Dur
 npm run typecheck
 ```
 
-The client reconnects automatically after a connection drop and offers **Reconnect now** to retry immediately. Your saved seat is restored when you reconnect. Requests stop waiting after 10 seconds; check the table before retrying, since the original move may already have reached the server.
+## Playing
+
+Choose **Play vs Bots** on Home to start a private game with one Easy, Normal or Hard opponent. The browser remembers your difficulty. Enter a nickname once and future bot games start directly from Home. Quick play still looks for a public room.
+
+On the results screen, guests can select **Ready for rematch**. The host can start a **Rematch** once all remaining players are connected and ready. Bots are always ready. The new deal keeps the room, settings, chat and scores, and clears the previous round’s activity log.
+
+Nicknames are unique within a room, ignoring case. If a host disconnects, the longest-seated connected human becomes host. If everyone goes offline, the first person back takes over. Disconnected players must ready up again before the next deal. The host can remove offline seats in the lobby.
+
+The client reconnects automatically after a connection drop and offers **Reconnect now** to retry immediately. It restores your saved seat if available and shows **Back home** for an expired invite. Requests stop waiting after 10 seconds. Check the table before retrying, since the original move may already have reached the server.
 
 Use **Table** in the game header to choose Classic, Midnight, Royal, or Ruby. The previews apply immediately, affect only your view, and your choice is saved on this device.
 
@@ -50,7 +58,7 @@ The app is served at `https://uno.zayarnaing.com` (a Workers custom domain; Clou
 - Colour Roulette: the player who plays it doesn't pick a colour. The next player names one, flips until it appears, keeps every flipped card, and loses their turn; the named colour becomes the colour in play.
 - Draw takes one card per tap, even when holding a playable card. The turn stays with you: play any legal card or draw again (the 25-card Mercy limit still applies).
 - Match time (optional, set by the host: 5–20 minutes): when the clock runs out the game ends; the player with the fewest cards wins, ties go to the fewest card points (numbers at face value, coloured actions 20, wilds 50), then the earlier seat. A pending stack is dropped.
-- Ending early: any player still in can start a vote to either finish now (scored like the match clock) or cancel (no winner, back to the lobby). It passes when more than half of the players still in agree within 30 seconds; eliminated players and spectators don't vote.
+- Any active human can vote to finish now (scored like the match clock) or cancel (no winner, back to the lobby). A majority of active humans must agree within 30 seconds. The room recounts when someone leaves or is eliminated. A sole remaining human decides immediately.
 - A timed-out player draws until playable but keeps the card; after 3 timeouts in a row their turns shrink to 3 seconds.
 - Quick play puts you in a public room that's waiting for players, or opens a new one. A Quick play room you're alone in gets a Normal bot after 1 minute (once). Rooms from "Create a private room" are private until the host switches on Public; public rooms show under Open rooms on the home screen while they're in the lobby with a free seat.
 - UNO is called with one card left; until then, anyone can catch you for +2.

@@ -23,7 +23,7 @@ export function Lobby() {
   const isHost = room.hostId === playerId;
   const me = room.players.find((p) => p.id === playerId);
   const guests = room.players.filter((p) => p.id !== room.hostId);
-  const readyCount = guests.filter((p) => p.ready).length;
+  const readyCount = guests.filter((p) => p.connected && p.ready).length;
   const allReady = readyCount === guests.length;
   const botCount = room.players.filter((p) => p.bot).length;
   const link = `${location.origin}/r/${room.code}`;
@@ -129,6 +129,8 @@ export function Lobby() {
                 </select>
               ) : p.bot ? (
                 <span className="rounded-full bg-sky-400/20 px-2 text-xs text-sky-300 light:text-sky-700">{LEVEL_LABEL[p.bot]}</span>
+              ) : !p.connected ? (
+                <span className="rounded-full bg-surface-2 px-2 text-xs text-muted">offline</span>
               ) : p.ready ? (
                 <span className="rounded-full bg-emerald-400/20 px-2 text-xs text-emerald-300 light:text-emerald-700">ready</span>
               ) : (
@@ -136,7 +138,7 @@ export function Lobby() {
               )}
               {isHost && p.id !== playerId && (
                 <button className="text-xs text-red-400 light:text-red-600 hover:underline" onClick={() => send('room:kick', { playerId: p.id })}>
-                  {p.bot ? 'Remove' : 'Kick'}
+                  {p.bot || !p.connected ? 'Remove' : 'Kick'}
                 </button>
               )}
             </li>

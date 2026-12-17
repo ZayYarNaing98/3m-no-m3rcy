@@ -14,10 +14,10 @@ export function JoinForm({ room }: { room: RoomView }) {
   });
   const [busy, setBusy] = useState(false);
 
-  // Arriving from Quick play or the open rooms list with a saved name: take a seat straight away.
+  // Quick play, bot games and open rooms can reuse a saved name.
   useEffect(() => {
     const n = name.trim();
-    if (!n || !takeAutoJoin(room.code)) return;
+    if (!takeAutoJoin(room.code) || !n) return;
     setBusy(true);
     void join(n).finally(() => setBusy(false));
   }, []);
@@ -40,7 +40,9 @@ export function JoinForm({ room }: { room: RoomView }) {
     <form onSubmit={submit} className="mx-auto flex min-h-full max-w-md flex-col justify-center gap-4 p-6">
       <HeroBanner />
       <p className="mt-2 text-center text-muted">
-        Room <span className="font-mono text-fg">{room.code}</span> · {room.players.length}/10 players
+        {room.soloBot
+          ? <>Private game · <span className="capitalize">{room.soloBot}</span> bot</>
+          : <>Room <span className="font-mono text-fg">{room.code}</span> · {room.players.length}/10 players</>}
       </p>
       <input
         className="input text-center"
@@ -52,7 +54,7 @@ export function JoinForm({ room }: { room: RoomView }) {
         aria-label="Nickname"
       />
       <button className="btn-primary" disabled={busy || !name.trim()}>
-        {busy ? 'Joining…' : 'Take a seat'}
+        {busy ? 'Joining…' : room.soloBot ? 'Start game' : 'Take a seat'}
       </button>
     </form>
   );

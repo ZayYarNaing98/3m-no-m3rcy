@@ -1,14 +1,26 @@
-import type { OpenRoom } from '@nomercy/engine';
+import { BOT_LEVELS, type BotLevel, type OpenRoom } from '@nomercy/engine';
 import { useEffect, useState } from 'react';
 import { navigate } from '../App';
-import { setAutoJoin } from '../store';
+import { roomExists, setAutoJoin } from '../store';
 import { Avatar } from './Avatar';
 import { HeroBanner } from './HeroBanner';
 import { ThemeToggle } from './ThemeToggle';
 
+const BOT_KEY = 'nomercy:solo-bot';
+
+function savedLevel(): BotLevel {
+  try {
+    const saved = localStorage.getItem(BOT_KEY);
+    return BOT_LEVELS.find((level) => level === saved) ?? 'normal';
+  } catch {
+    return 'normal';
+  }
+}
+
 export function Home() {
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useState<'quick' | 'create' | null>(null);
+  const [level, setLevel] = useState(savedLevel);
+  const [busy, setBusy] = useState<'quick' | 'create' | 'bot' | 'join' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function quickPlay() {
@@ -27,13 +39,21 @@ export function Home() {
     }
   }
 
-  async function create() {
-    setBusy('create');
+  async function create(bot?: BotLevel) {
+    setBusy(bot ? 'bot' : 'create');
     setError(null);
     try {
-      const res = await fetch('/api/rooms', { method: 'POST' });
+      const res = await fetch(bot ? `/api/rooms?bot=${bot}` : '/api/rooms', { method: 'POST' });
       if (!res.ok) throw new Error();
       const { code } = (await res.json()) as { code: string };
+      if (bot) {
+        setAutoJoin(code);
+        try {
+          localStorage.setItem(BOT_KEY, bot);
+        } catch {
+          // Play normally even if the browser cannot remember this choice.
+        }
+      }
       navigate(`/r/${code}`);
     } catch {
       setError('Could not create a room. Try again.');
@@ -44,11 +64,15 @@ export function Home() {
 
   async function join(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     const c = code.trim().toUpperCase();
     if (c.length !== 6) return setError('Room codes are 6 characters.');
-    const res = await fetch(`/api/rooms/${c}`);
-    const info = res.ok ? ((await res.json()) as { exists: boolean }) : { exists: false };
-    if (!info.exists) return setError('No room with that code.');
+    setBusy('join');
+    setError(null);
+    const exists = await roomExists(c);
+    setBusy(null);
+    if (exists === null) return setError('Could not check that room. Try again.');
+    if (!exists) return setError('No room with that code.');
     navigate(`/r/${c}`);
   }
 
@@ -66,7 +90,21 @@ export function Home() {
         <button className="btn-primary" onClick={quickPlay} disabled={busy !== null}>
           {busy === 'quick' ? 'Finding a game…' : '⚡ Quick play'}
         </button>
-        <button className="btn-secondary" onClick={create} disabled={busy !== null}>
+        <div className="flex items-stretch gap-2">
+          <button className="btn-secondary flex-1 px-2" onClick={() => create(level)} disabled={busy !== null}>
+            {busy === 'bot' ? 'Starting…' : '🤖 Play vs Bots'}
+          </button>
+          <select
+            className="rounded-2xl bg-raised-2 px-3 text-base font-semibold capitalize light:bg-surface-2"
+            aria-label="Bot difficulty"
+            disabled={busy !== null}
+            value={level}
+            onChange={(e) => setLevel(e.target.value as BotLevel)}
+          >
+            {BOT_LEVELS.map((l) => <option key={l} value={l}>{l[0]!.toUpperCase() + l.slice(1)}</option>)}
+          </select>
+        </div>
+        <button className="btn-secondary" onClick={() => create()} disabled={busy !== null}>
           {busy === 'create' ? 'Creating…' : 'Create a private room'}
         </button>
       </div>
@@ -86,20 +124,21 @@ export function Home() {
         <button
           className="rounded-xl bg-surface-3 px-5 py-2 font-semibold transition hover:bg-surface-3 active:scale-[0.98]"
           type="submit"
+          disabled={busy !== null}
         >
-          Join
+          {busy === 'join' ? 'Checking…' : 'Join'}
         </button>
       </form>
 
       {error && <p className="text-center text-sm text-red-400 light:text-red-600">{error}</p>}
 
-      <OpenRooms />
+      <OpenRooms disabled={busy !== null} />
     </div>
   );
 }
 
 /** Public rooms waiting for players, refreshed every few seconds. */
-function OpenRooms() {
+function OpenRooms({ disabled }: { disabled: boolean }) {
   const [rooms, setRooms] = useState<OpenRoom[] | null>(null);
 
   useEffect(() => {
@@ -142,6 +181,7 @@ function OpenRooms() {
                 </p>
               </div>
               <button
+                disabled={disabled}
                 className="rounded-xl bg-surface-3 px-4 py-1.5 text-sm font-semibold transition hover:brightness-110 active:scale-[0.98]"
                 onClick={() => {
                   setAutoJoin(r.code);

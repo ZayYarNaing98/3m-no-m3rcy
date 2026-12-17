@@ -1,4 +1,4 @@
-import { COLORS, END_VOTE_MS, MERCY_LIMIT, REACTIONS, sortHand, type Color, type EndOutcome, type EndVote, type PlayerView, type PublicPlayer } from '@nomercy/engine';
+import { COLORS, eligibleVoterIds, END_VOTE_MS, MERCY_LIMIT, MIN_PLAYERS, REACTIONS, sortHand, type Color, type EndOutcome, type EndVote, type PlayerView, type PublicPlayer } from '@nomercy/engine';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { navigate } from '../App';
 import { setSoundEnabled, soundEnabled } from '../sound';
@@ -65,12 +65,14 @@ export function Game() {
 
   return (
     // Exactly one screen tall: the table flexes to fill what the header, status and hand leave.
-    <div data-table-style={tableStyle} className="table-appearance mx-auto flex h-dvh max-w-5xl flex-col gap-2 overflow-hidden p-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] sm:gap-3 sm:p-3">
-      <div className="flex flex-none items-center justify-between gap-2 text-sm">
-        <RoomCodeChip code={room.code} />
+    <div data-table-style={tableStyle} className="game-screen table-appearance mx-auto flex h-dvh max-w-5xl flex-col gap-2 overflow-hidden p-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] sm:gap-3 sm:p-3">
+      <div className="game-header flex flex-none flex-wrap items-center justify-between gap-2 text-sm whitespace-nowrap">
         <span className="flex items-center gap-2">
+          <RoomCodeChip code={room.code} />
           <TableStylePicker style={tableStyle} onChange={setTableStyle} />
           <SoundToggle />
+        </span>
+        <span className={`game-meta flex items-center justify-center gap-2 ${room.spectators || room.matchEndsAt ? 'game-meta-extra' : ''}`}>
           {room.spectators > 0 && (
             <span
               className="rounded-full bg-white/10 px-2.5 py-1.5 font-semibold text-slate-100 ring-1 ring-white/15"
@@ -84,6 +86,8 @@ export function Game() {
           <span className="rounded-full bg-white/10 px-3 py-1.5 font-semibold text-slate-100 ring-1 ring-white/15">
             Turn <span className="tabular-nums">{game.turn}</span>
           </span>
+        </span>
+        <span className="flex items-center gap-2">
           {!finished && me?.status === 'active' && !room.endVote && (
             <button
               className="flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1.5 font-bold text-slate-100 ring-1 ring-white/15 transition hover:bg-white/20 active:scale-[0.97] sm:px-3.5"
@@ -92,7 +96,7 @@ export function Game() {
               title="End game"
             >
               <span aria-hidden="true">🏁</span>
-              <span className="hidden sm:inline">End game</span>
+              <span className="hidden min-[900px]:inline">End game</span>
             </button>
           )}
           {!finished && (
@@ -104,7 +108,7 @@ export function Game() {
               <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path d="M8 4H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M12 14l4-4-4-4M16 10H8" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-              <span className="hidden sm:inline">{me ? 'Leave game' : 'Stop watching'}</span>
+              <span className="hidden min-[900px]:inline">{me ? 'Leave game' : 'Stop watching'}</span>
             </button>
           )}
         </span>
@@ -125,7 +129,7 @@ export function Game() {
       <StatusLine game={game} myTurn={myTurn} current={current} isMe={(id) => id === playerId} />
 
       {log.length > 0 && (
-        <p className="flex-none truncate text-center text-xs font-semibold text-slate-200 sm:hidden [@media(max-height:820px)]:block">
+        <p className="game-log flex-none truncate text-center text-xs font-semibold text-slate-200 sm:hidden [@media(max-height:820px)]:block" aria-live="polite">
           {log.at(-1)}
         </p>
       )}
@@ -145,7 +149,7 @@ export function Game() {
         </ul>
       )}
 
-      <div className="flex-none">
+      <div className="game-hand flex-none">
         {me && me.status === 'active' ? (
           <MyHand
             game={game}
@@ -200,7 +204,7 @@ export function Game() {
       {room.endVote && !finished && <VoteBanner vote={room.endVote} game={game} />}
       {confirmEnd && !finished && !room.endVote && (
         <EndSheet
-          voters={game.players.filter((p) => p.status === 'active').length}
+          voters={eligibleVoterIds(game.players, room.players).length}
           onPick={(outcome) => {
             setConfirmEnd(false);
             void send('game:endVote', { outcome });
@@ -358,7 +362,9 @@ function EndSheet({
   return (
     <Sheet
       title="End this game?"
-      subtitle={`Starts a vote: ${needed} of ${voters} players need to agree within 30s. Your vote counts as yes.`}
+      subtitle={voters === 1
+        ? 'You’re the only human still playing. Your choice takes effect immediately.'
+        : `${needed} of ${voters} human players must agree within 30 seconds. Your vote counts as yes.`}
       peek
     >
       <div className="flex flex-col gap-2">
@@ -559,7 +565,7 @@ function PokerTable({
 
   return (
     // Padding leaves room for seats that hang over the rail.
-    <div className="min-h-0 flex-1 px-10 pt-10 pb-5 sm:px-16 sm:pt-12 sm:pb-6">
+    <div className="game-table min-h-0 flex-1 px-10 pt-10 pb-5 sm:px-16 sm:pt-12 sm:pb-6">
       <div ref={box} className="relative h-full w-full">
         {space && ovalH > 0 && (
           <div
@@ -842,7 +848,7 @@ function TableCenter({
 }) {
   const stack = game.phase.kind === 'respondToStack' ? game.phase.pending : 0;
   return (
-    <div className="flex items-center justify-center gap-3 sm:gap-8">
+    <div className="table-piles flex items-center justify-center gap-3 sm:gap-8">
       <button
         data-anchor="draw"
         className={`rounded-2xl transition ${canDraw ? 'hover:-translate-y-1' : 'cursor-default opacity-80'}`}
@@ -939,7 +945,7 @@ function StatusLine({
           : `Waiting for ${who}…`;
   }
   return (
-    <div className="flex min-h-8 flex-none justify-center sm:min-h-11">
+    <div className="game-status flex min-h-8 flex-none justify-center sm:min-h-11">
       {text && (
         <p
           className={`rounded-full px-4 py-1.5 text-center text-sm font-bold ring-1 sm:px-5 sm:py-2 sm:text-lg ${
@@ -987,8 +993,8 @@ function MyHand({
   });
 
   return (
-    <div className="rounded-3xl bg-white/5 p-2 sm:p-3">
-      <div className="mb-1 flex items-center gap-2 text-sm sm:mb-2">
+    <div className="hand-panel rounded-3xl bg-white/5 p-2 sm:p-3">
+      <div className="hand-controls mb-1 flex items-center gap-2 text-sm sm:mb-2">
         <AvatarPicker name={me.name} playerId={me.id} active={myTurn} />
         <span className="font-semibold">You · {game.hand.length} cards</span>
         <div className="flex-1">
@@ -1100,7 +1106,7 @@ function Sheet({
       <div
         role="dialog"
         aria-label={title}
-        className={`w-full bg-slate-900 shadow-2xl ring-1 ring-white/10 sm:max-w-sm sm:rounded-3xl sm:p-5 ${
+        className={`max-h-[calc(100dvh-1.5rem)] w-full overflow-y-auto bg-slate-900 shadow-2xl ring-1 ring-white/10 sm:max-w-sm sm:rounded-3xl sm:p-5 ${
           peek
             ? 'rounded-b-3xl px-4 pt-[max(env(safe-area-inset-top),1rem)] pb-4 shadow-[0_16px_40px_rgba(0,0,0,0.6)]'
             : 'max-w-sm rounded-3xl p-5'
@@ -1116,7 +1122,11 @@ function Sheet({
 
 function Results({ game, isHost }: { game: PlayerView; isHost: boolean }) {
   const { send, leave, playerId, room } = useGame();
-  const seated = game.players.some((p) => p.id === playerId);
+  const seated = room?.players.find((p) => p.id === playerId);
+  const guests = room?.players.filter((p) => p.id !== room.hostId) ?? [];
+  const ready = guests.filter((p) => p.ready && p.connected).length;
+  const offline = guests.some((p) => !p.connected);
+  const canRematch = room && room.players.length >= MIN_PLAYERS;
   const winnerId = game.phase.kind === 'roundOver' ? game.phase.winnerId : undefined;
   // Set when the match clock ran out: ranked by cards, then card points.
   const early = game.phase.kind === 'roundOver' ? game.phase.early : undefined;
@@ -1140,25 +1150,42 @@ function Results({ game, isHost }: { game: PlayerView; isHost: boolean }) {
           <li key={id} className="flex items-center gap-2 rounded-lg bg-white/5 px-3 py-1.5">
             <span className="w-4 text-slate-400">{i + 1}</span>
             <Avatar name={game.players.find((p) => p.id === id)?.name ?? '?'} playerId={id} size="xs" />
-            <span className="flex-1">{name(id)}</span>
-            {id === winnerId && <span className="animate-pop text-xs font-bold text-amber-300">+1 🏆</span>}
-            <span className="w-8 text-right text-xs text-slate-400 tabular-nums">🏆{winsOf(room, id)}</span>
-            <span className="text-slate-400">
-              {game.eliminationOrder.includes(id)
-                ? 'eliminated'
-                : points
-                  ? `${game.players.find((p) => p.id === id)?.cardCount} cards · ${points[id] ?? 0} pts`
-                  : i === 0
-                    ? 'winner'
-                    : `${game.players.find((p) => p.id === id)?.cardCount} cards`}
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate" title={name(id)}>{name(id)}</span>
+              <span className="text-xs text-slate-400">
+                {game.eliminationOrder.includes(id)
+                  ? 'eliminated'
+                  : points
+                    ? `${game.players.find((p) => p.id === id)?.cardCount} cards · ${points[id] ?? 0} pts`
+                    : i === 0
+                      ? 'winner'
+                      : `${game.players.find((p) => p.id === id)?.cardCount} cards`}
+              </span>
             </span>
+            {id === winnerId && <span className="animate-pop text-xs font-bold text-amber-300">+1</span>}
+            <span className="text-right text-xs whitespace-nowrap text-slate-400 tabular-nums">🏆 {winsOf(room, id)}</span>
           </li>
         ))}
       </ol>
       <div className="mt-5 flex flex-col gap-2">
+        {seated && canRematch && (
+          isHost ? (
+            <button className="btn-primary" disabled={ready !== guests.length} onClick={() => send('game:rematch')}>
+              {offline ? 'Waiting for offline players' : ready === guests.length ? 'Rematch' : `Rematch · ${ready}/${guests.length} ready`}
+            </button>
+          ) : (
+            <button
+              className={seated.ready ? 'btn-secondary' : 'btn-primary'}
+              aria-pressed={seated.ready}
+              onClick={() => send('room:ready', { ready: !seated.ready })}
+            >
+              {seated.ready ? 'Ready · Tap to undo' : 'Ready for rematch'}
+            </button>
+          )
+        )}
         {seated && (
           <button
-            className="btn-primary"
+            className={canRematch ? 'btn-secondary' : 'btn-primary'}
             // The host takes the whole room back, reopening it to new players; others just go wait there.
             onClick={() => (isHost ? send('room:lobby') : useGame.getState().setLobbyView(true))}
           >

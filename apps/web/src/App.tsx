@@ -88,7 +88,8 @@ function RoomScreen({ code }: { code: string }) {
     }
     return <JoinForm room={room} />;
   }
-  if (room.status === 'lobby' || !game || (lobbyView && room.status === 'finished')) return <Lobby />;
+  if (room.status === 'lobby' || (lobbyView && room.status === 'finished' && room.hostId !== playerId)) return <Lobby />;
+  if (!game) return <Centered>Dealing cards…</Centered>;
   return <Game />;
 }
 

@@ -1,3 +1,4 @@
+import { BOT_LEVELS } from '@nomercy/engine';
 import { newRoomCode } from './matchmaker';
 
 export { Matchmaker } from './matchmaker';
@@ -20,9 +21,12 @@ export default {
     }
 
     if (url.pathname === '/api/rooms' && request.method === 'POST') {
+      const bot = url.searchParams.get('bot');
+      const soloBot = BOT_LEVELS.find((level) => level === bot);
+      if (bot !== null && !soloBot) return Response.json({ error: 'Invalid bot level' }, { status: 400 });
       for (let attempt = 0; attempt < 5; attempt++) {
         const code = newRoomCode();
-        if (await env.ROOMS.getByName(code).create(code)) return Response.json({ code });
+        if (await env.ROOMS.getByName(code).create(code, { soloBot })) return Response.json({ code });
       }
       return Response.json({ error: 'Could not allocate a room code' }, { status: 503 });
     }

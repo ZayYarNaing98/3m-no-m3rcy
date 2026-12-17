@@ -1,4 +1,4 @@
-import type { ServerMessage } from '@nomercy/engine';
+import type { GameState, ServerMessage } from '@nomercy/engine';
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
@@ -61,6 +61,54 @@ describe('room API', () => {
 });
 
 describe('room over WebSocket', () => {
+  it('checks trimmed names on first join and lets the player try another name', async () => {
+    const code = await createRoom();
+    const a = await connect(code);
+    const b = await connect(code);
+    await a.request('room:join', { name: 'Ana' });
+    expect(await b.request('room:join', { name: '  ANA ' })).toMatchObject({ ok: false, error: { code: 'name_taken' } });
+    expect((await b.request('room:join', { name: 'Ben' })).ok).toBe(true);
+    expect(b.latest('room:state')!.room.players.map((p) => p.name)).toEqual(['Ana', 'Ben']);
+  });
+
+  it('appoints a host on arrival after everyone went offline, without stealing it on rejoin', async () => {
+    const code = await createRoom();
+    const a = await connect(code);
+    await a.request('room:join', { name: 'Ana' });
+    const token = a.latest('welcome')!.playerToken;
+    const b = await connect(code);
+    const from = b.msgs.length;
+    a.ws.close();
+    await b.waitFor((m): m is Extract<ServerMessage, { type: 'room:state' }> =>
+      m.type === 'room:state' && m.room.players[0]?.connected === false, from);
+    await b.request('room:join', { name: 'Ben' });
+    expect(b.latest('room:state')!.room.hostId).toBe(b.latest('welcome')!.playerId);
+    expect((await b.request('room:addBot', { level: 'easy' })).ok).toBe(true);
+    const back = await connect(code);
+    expect((await back.request('room:rejoin', { playerToken: token })).ok).toBe(true);
+    expect(back.latest('room:state')!.room.hostId).toBe(b.latest('welcome')!.playerId);
+  });
+
+  it('clears a disconnected guest’s readiness and blocks a deal until the guest returns and readies again', async () => {
+    const code = await createRoom();
+    const a = await connect(code);
+    const b = await connect(code);
+    await a.request('room:join', { name: 'Ana' });
+    await b.request('room:join', { name: 'Ben' });
+    await b.request('room:ready', { ready: true });
+    const from = a.msgs.length;
+    b.ws.close();
+    const offline = await a.waitFor((m): m is Extract<ServerMessage, { type: 'room:state' }> =>
+      m.type === 'room:state' && m.room.players[1]?.connected === false, from);
+    expect(offline.room.players[1]?.ready).toBe(false);
+    expect(await a.request('game:start')).toMatchObject({ ok: false, error: { code: 'offline_player' } });
+    const back = await connect(code);
+    await back.request('room:rejoin', { playerToken: b.latest('welcome')!.playerToken });
+    expect(await a.request('game:start')).toMatchObject({ ok: false, error: { code: 'not_ready' } });
+    await back.request('room:ready', { ready: true });
+    expect((await a.request('game:start')).ok).toBe(true);
+  });
+
   it('seats players, starts a game, and hides other hands', async () => {
     const code = await createRoom();
     const a = await connect(code);
@@ -282,6 +330,45 @@ describe('voting to end the game', () => {
     await conns[0]!.waitFor((m) => m.type === 'game:state');
     return { code, conns };
   }
+
+  it('recounts immediately when a nonvoter hits the Mercy limit', async () => {
+    const { code, conns } = await startGame(['Ana', 'Ben', 'Cy', 'Dee']);
+    const active = conns[0]!.latest('game:state')!.game.currentPlayerId;
+    const victim = conns.find((c) => c.latest('welcome')!.playerId === active)!;
+    const voters = conns.filter((c) => c !== victim);
+    await voters[0]!.request('game:endVote', { outcome: 'cancel' });
+    await voters[1]!.request('game:vote', { agree: true });
+    expect(voters[1]!.latest('room:state')!.room.endVote?.yesIds).toHaveLength(2);
+    await runInDurableObject(env.ROOMS.getByName(code), (instance: Room) => {
+      const { game } = (instance as unknown as { room: { game: GameState } }).room;
+      const hand = game.players[game.currentIndex]!.hand;
+      hand.push(...game.drawPile.splice(0, 24 - hand.length));
+    });
+    const stateVersion = conns[0]!.latest('game:state')!.stateVersion;
+    expect((await victim.request('game:draw', { stateVersion })).ok).toBe(true);
+    expect(victim.latest('room:state')!.room).toMatchObject({ status: 'lobby', endVote: null });
+  });
+
+  it('allows a rematch only after guests ready up and keeps scores, settings and seat identities', async () => {
+    const { conns } = await startGame(['Ana', 'Ben']);
+    const a = conns[0]!;
+    const b = conns[1]!;
+    expect((await a.request('game:rematch')).ok).toBe(false);
+    await b.request('game:endVote', { outcome: 'finish' });
+    await a.request('game:vote', { agree: true });
+    const result = a.latest('room:state')!.room;
+    expect(result.status).toBe('finished');
+    expect(await b.request('game:rematch')).toMatchObject({ ok: false, error: { code: 'not_host' } });
+    expect(await a.request('game:rematch')).toMatchObject({ ok: false, error: { code: 'not_ready' } });
+    await b.request('room:ready', { ready: true });
+    const from = a.msgs.length;
+    expect((await a.request('game:rematch')).ok).toBe(true);
+    const next = a.latest('room:state')!.room;
+    expect(next).toMatchObject({ status: 'playing', gamesPlayed: 1, players: result.players, settings: result.settings });
+    expect(a.latest('game:state')!.game.turn).toBe(1);
+    expect(a.msgs.slice(from).some((m) => m.type === 'room:state' && m.room.status === 'lobby')).toBe(false);
+    expect((await b.request('game:endVote', { outcome: 'cancel' })).ok).toBe(true);
+  });
 
   it('finishes the game when a majority agrees', async () => {
     const { conns } = await startGame(['Ana', 'Ben', 'Cy']);
@@ -519,6 +606,24 @@ describe('spectators', () => {
 });
 
 describe('bots', () => {
+  it('creates a private solo game and immediately rematches with the same bot', async () => {
+    const create = (bot: string) => exports.default.fetch(`${BASE}/api/rooms?bot=${bot}`, { method: 'POST' });
+    expect((await create('impossible')).status).toBe(400);
+    const { code } = await (await create('hard')).json() as { code: string };
+    const a = await connect(code);
+    expect((await a.request('room:join', { name: 'Ana' })).ok).toBe(true);
+    const room = a.latest('room:state')!.room;
+    expect(room).toMatchObject({ public: false, status: 'playing', players: [{ name: 'Ana' }, { bot: 'hard' }] });
+    expect(room.soloBot).toBeUndefined();
+    expect(a.latest('game:state')!.game.hand).toHaveLength(7);
+    await a.request('game:endVote', { outcome: 'finish' });
+    expect(a.latest('room:state')!.room.status).toBe('finished');
+    expect((await a.request('game:rematch')).ok).toBe(true);
+    expect(a.latest('room:state')!.room.players[1]?.id).toBe(room.players[1]?.id);
+    await a.request('game:endVote', { outcome: 'cancel' });
+    expect(a.latest('room:state')!.room.status).toBe('lobby');
+  });
+
   it('lets the host add up to two bots, who are always ready', async () => {
     const code = await createRoom();
     const a = await connect(code);

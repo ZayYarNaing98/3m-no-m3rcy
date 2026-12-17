@@ -108,3 +108,76 @@ describe('room connection recovery', () => {
     expect(useGame.getState().ready).toBe(true);
   });
 });
+
+describe('room lookup after failed handshakes', () => {
+  it('stops retrying expired invites after the server confirms the room is gone', async () => {
+    const lookup = vi.fn().mockResolvedValue(Response.json({ exists: false }));
+    vi.stubGlobal('fetch', lookup);
+    localStorage.setItem('nomercy:seat:ABCDEF', JSON.stringify({ token: 'saved' }));
+    useGame.getState().connect('ABCDEF');
+    latest().close();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(lookup).toHaveBeenCalledWith('/api/rooms/ABCDEF', expect.anything());
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(useGame.getState().closedReason).toContain('expired');
+    expect(localStorage.getItem('nomercy:seat:ABCDEF')).toBeNull();
+  });
+
+  it('keeps reconnecting and preserves the seat on a temporary failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    localStorage.setItem('nomercy:seat:ABCDEF', JSON.stringify({ token: 'saved' }));
+    useGame.getState().connect('ABCDEF');
+    latest().close();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(useGame.getState().closedReason).toBeNull();
+    expect(localStorage.getItem('nomercy:seat:ABCDEF')).toContain('saved');
+  });
+
+  it('ignores a late lookup when another socket has taken over', async () => {
+    let resolve!: (response: Response) => void;
+    vi.stubGlobal('fetch', () => new Promise<Response>((done) => { resolve = done; }));
+    useGame.getState().connect('ABCDEF');
+    latest().close();
+    useGame.getState().reconnect();
+    latest().open();
+    resolve(Response.json({ exists: false }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(useGame.getState()).toMatchObject({ ready: true, conn: 'open', closedReason: null });
+  });
+});
+
+describe('round boundaries', () => {
+  it('clears missed results after a reconnect into the following round', () => {
+    useGame.getState().connect('ABCDEF');
+    latest().open();
+    latest().message({ type: 'room:state', room: { status: 'playing', gamesPlayed: 2 } });
+    latest().message({ type: 'game:events', events: [{ type: 'stackGrew', total: 4 }] });
+    useGame.getState().reconnect();
+    latest().open();
+    latest().message({ type: 'room:state', room: { status: 'playing', gamesPlayed: 3 } });
+    expect(useGame.getState().log).toEqual([]);
+  });
+
+  it.each(['lobby', 'playing'])('clears old events and held results on a transition to %s, preserving chat', async (status) => {
+    useGame.getState().connect('ABCDEF');
+    const ws = latest();
+    ws.open();
+    ws.message({ type: 'room:state', room: { status: 'playing' } });
+    ws.message({ type: 'chat:history', messages: [{ text: 'Again?' }] });
+    ws.message({ type: 'game:events', events: [{ type: 'drew', playerId: 'a', count: 6 }, { type: 'won', playerId: 'b' }] });
+    ws.message({ type: 'game:state', game: { turn: 18, players: [] }, stateVersion: 20 });
+    ws.message({ type: 'room:state', room: { status: 'finished' } });
+    expect(useGame.getState().log).toHaveLength(1);
+    ws.message({ type: 'room:state', room: { status } });
+    if (status === 'lobby') ws.message({ type: 'room:state', room: { status: 'playing' } });
+    ws.message({ type: 'game:state', game: { turn: 1, players: [] }, stateVersion: 21 });
+    ws.message({ type: 'game:events', events: [{ type: 'stackGrew', total: 4 }] });
+    ws.message({ type: 'room:state', room: { status: 'playing' } });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(useGame.getState()).toMatchObject({
+      log: ['Stack is now +4'], chat: [{ text: 'Again?' }], game: { turn: 1 }, stateVersion: 21,
+    });
+  });
+});

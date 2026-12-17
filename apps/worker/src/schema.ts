@@ -36,6 +36,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
     }),
   ),
   msg('game:start', empty),
+  msg('game:rematch', empty),
   msg('game:play', z.object({ cardId: id, stateVersion: version })),
   msg('game:draw', z.object({ stateVersion: version })),
   msg('game:chooseColor', z.object({ color })),
